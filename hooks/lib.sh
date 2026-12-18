@@ -1,32 +1,25 @@
 # shellcheck shell=bash
-# Shared by the hook scripts (sourced, not executed).
 OVNFS="${OVNFS_BIN:-$(command -v ovnfs || echo "$HOME/.local/bin/ovnfs")}"
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/claude-code-ovnfs"
+
+deny() {
+  jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
+  exit 0
+}
 
 ovnfs_mount() {
-  "$OVNFS" --json --color never status 2>/dev/null | jq -r '.mount // empty'
+  "$OVNFS" --json status | jq -er '.mount | select(length > 0)'
 }
 
-record_checkout() {
-  mkdir -p "$STATE"
-  echo "$2" >> "$STATE/$1"
+# Only operate on Claude checkouts belonging to the session that sent the hook.
+session_checkouts() {
+  local session=$1
+  shift
+  [[ -n $session ]] || return 1
+  "$OVNFS" --json ls "$@" | jq -r --arg session "$session" '
+    .checkouts[]? | select(.session == $session and (.name | startswith("cc-")) and .id and .touched) |
+    [.name, .id, .touched, .path, (.purge // "")] | @tsv'
 }
 
-# Number of changes in checkout $1 that its source folder does not have yet. `ovnfs diff` keeps
-# counting changes after they are applied; a dry-run apply does not. Fails when ovnfs does.
-unapplied() {
-  "$OVNFS" --json --color never apply "$1" --dry-run 2>/dev/null |
-    jq -e '(.applied | length) + (.merged | length) + (.conflicts | length)'
-}
-
-# Removes checkout $1, first as a snapshot when it holds unapplied changes.
 remove_checkout() {
-  local pending
-  pending="$(unapplied "$1")" || pending=1
-  if [ "$pending" -gt 0 ]; then
-    "$OVNFS" snap "$1" -m claude-remove --wait >&2
-    "$OVNFS" rm "$1" --sticky-snapshots >&2
-  else
-    "$OVNFS" rm "$1" >&2
-  fi
+  "$OVNFS" rm "$1" --if-id "$2" --if-touched "$3" "${@:4}" >&2
 }

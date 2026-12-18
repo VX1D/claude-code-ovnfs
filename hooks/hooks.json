@@ -41,12 +41,12 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/pre-bash.sh\"",
-            "timeout": 10
+            "timeout": 120
           }
         ]
       },
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "matcher": "^(Edit|Write|NotebookEdit)$",
         "hooks": [
           {
             "type": "command",

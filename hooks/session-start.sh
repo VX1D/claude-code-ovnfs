@@ -4,8 +4,6 @@
 set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
-cat >/dev/null
-[ -d "$STATE" ] && find "$STATE" -type f -mtime +7 -delete
 mount="$(ovnfs_mount)"
 [ -n "$mount" ] || exit 0
 
@@ -17,8 +15,11 @@ fi
 
 context="ovnfs is available. Worktrees here are ovnfs copy-on-write checkouts under $mount/: EnterWorktree, subagents with isolation \"worktree\" and \`claude --worktree\` all create one. They open without copying the folder, git repository or not.
 ${isolate}- Never run \`git worktree add\`; use EnterWorktree.
-- Review a checkout with \`ovnfs diff <name> -p\` (name = the folder under $mount/).
-- Merge into the source folder only after the user approves: \`ovnfs apply <name>\`. Exit status 1 means conflicts: markers are left in the source files; resolve them and apply again.
+- Nested checkout mode: ${OVNFS_CLAUDE_NESTED:-independent}. Independent starts at the parent's original baseline, inherited includes its edits, clean uses its Git HEAD. Check \`ovnfs ls .\` before assuming edits are visible.
+- Drop snapshots only with \`ovnfs drop SNAP --if-unused\` after approval.
+- Review the full \`ovnfs diff <name> -p\` (name = the folder under $mount/). Inherited mode can merge the parent's edits too; get approval for the entire diff.
+- Preview edits with \`ovnfs apply <name> --dry-run\` or commits with \`ovnfs land <name> --dry-run\`. Only after approval run \`ovnfs apply <name> --atomic\` for edits or \`ovnfs land <name>\` for commits.
+- On apply conflicts, run \`ovnfs pull <name>\`, resolve and test inside the checkout, then review again. Never use land --markers.
 - After applying, leave with ExitWorktree and discard_changes: true. Changes that were not applied are kept as a snapshot when the checkout is removed.
 - The ovnfs skill has the details."
 

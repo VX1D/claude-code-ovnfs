@@ -1,38 +1,24 @@
 #!/usr/bin/env bash
-# WorktreeRemove: removes the ovnfs checkout at worktree_path, keeping unapplied changes as a
-# snapshot (`ovnfs new --from SNAP` restores it). stdin: {"worktree_path"}.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-path="$(jq -r '.worktree_path // empty')"
-[ -n "$path" ] || { echo "ovnfs: no worktree_path" >&2; exit 1; }
-mount="$(ovnfs_mount)" || mount=""
-
-if [ -z "$mount" ] || [[ "$path/" != "$mount"/* ]]; then
-  if git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git -C "$path" worktree remove --force "$path" 2>/dev/null || true
-    exit 0
+in=$(cat)
+path=$(jq -er '.worktree_path | select(length > 0)' <<<"$in")
+session=$(jq -er '.session_id | select(length > 0)' <<<"$in")
+owned=$(session_checkouts "$session")
+while IFS=$'\t' read -r name id touched candidate purge; do
+  [[ $candidate == "$path" ]] || continue
+  # A conflicting preview exits 1. Other failures must leave the checkout open.
+  flags=()
+  rc=0
+  preview=$("$OVNFS" --json apply "$name" --dry-run) || rc=$?
+  if (( rc != 0 )); then
+    (( rc == 1 )) && jq -e '.conflicts | length > 0' <<< "$preview" >/dev/null || exit "$rc"
   fi
-  [ -n "$mount" ] || { echo "ovnfs: daemon not reachable; $path not removed" >&2; exit 1; }
-  exit 0
-fi
-name="${path#"$mount"/}"
-name="${name%%/*}"
-
-# Undo worktree-create.sh's objects swap so the snapshot sees every commit.
-if [ -f "$path/.git" ]; then
-  gd="$(sed -n 's/^gitdir: //p' "$path/.git")"
-  if [ -f "$gd/ovnfs-shared-objects" ] && [ -d "$gd/objects" ] && [ ! -L "$gd/objects" ]; then
-    shared="$(cat "$gd/ovnfs-shared-objects")"
-    (cd "$gd/objects" && find . -type f ! -path './info/*' -print0 |
-      while IFS= read -r -d '' f; do
-        mkdir -p "$shared/$(dirname "$f")"
-        [ -e "$shared/$f" ] || cp -p "$f" "$shared/$f"
-      done)
-    rm -rf -- "$gd/objects"
-    ln -s "$shared" "$gd/objects"
-    rm -f "$gd/ovnfs-shared-objects"
+  if ! jq -e '.applied == [] and .merged == [] and .conflicts == []' <<< "$preview" >/dev/null; then
+    "$OVNFS" snap "$name" -m claude-remove --wait >&2
+    flags+=(--sticky-snapshots)
   fi
-fi
-
-remove_checkout "$name"
+  remove_checkout "$name" "$id" "$touched" "${flags[@]}"
+  break
+done <<< "$owned"

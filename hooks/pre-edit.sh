@@ -1,35 +1,32 @@
 #!/usr/bin/env bash
-# PreToolUse (Edit|Write|MultiEdit|NotebookEdit): edits go through an ovnfs checkout.
+# PreToolUse (Edit|Write|NotebookEdit): edits go through an ovnfs checkout.
 # Outside a checkout, an edit inside the session's repository is denied until EnterWorktree runs.
 # Inside a checkout, an edit aimed at the checkout's source folder is denied with the path to use.
-# Files holding ovnfs conflict markers (left by `ovnfs apply`) can always be edited.
 set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
 [ "${OVNFS_CLAUDE_ISOLATE:-1}" != 0 ] || exit 0
 
-in="$(cat)"
-cwd="$(jq -r '.cwd // empty' <<<"$in")"
-file="$(jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' <<<"$in")"
-[ -n "$cwd" ] && [ -n "$file" ] || exit 0
-case "$file" in /*) ;; *) file="$cwd/$file" ;; esac
-[ -f "$file" ] && grep -q '^>>>>>>> checkout ' "$file" && exit 0
+{
+  IFS= read -r -d '' cwd && IFS= read -r -d '' file
+} < <(jq -j '(.cwd // ""), "\u0000", (.tool_input.file_path // .tool_input.notebook_path // ""), "\u0000"') || exit 0
+[[ -n $cwd && -n $file ]] || exit 0
+[[ $file == /* ]] || file="$cwd/$file"
+# Resolve existing symlinks even when Write creates missing directories.
+{
+  IFS= read -r -d '' cwd && IFS= read -r -d '' file
+} < <(realpath -mz -- "$cwd" "$file") || exit 1
 mount="$(ovnfs_mount)"
 [ -n "$mount" ] || exit 0
-
-deny() {
-  jq -n --arg r "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}'
-  exit 0
-}
 
 case "$cwd/" in
   "$mount"/*)
     name="${cwd#"$mount"/}"
     name="${name%%/*}"
-    src="$("$OVNFS" --json --color never ls 2>/dev/null | jq -r --arg n "$name" '.checkouts[]? | select(.name == $n) | .source')"
+    src="$("$OVNFS" source "$name" 2>/dev/null)" || exit 0
     [ -n "$src" ] || exit 0
     case "$file/" in
-      "$src"/*) deny "This session works in the ovnfs checkout $mount/$name of $src. Edit ${file/#"$src"/"$mount/$name"} instead; the source folder changes only through ovnfs apply." ;;
+      "$src"/*) deny "This session works in the ovnfs checkout $mount/$name of $src. Edit $mount/$name${file#"$src"} instead; merge through ovnfs apply --atomic or land." ;;
     esac
     ;;
   *)
